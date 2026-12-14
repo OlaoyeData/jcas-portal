@@ -1,8 +1,7 @@
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
 from sqlalchemy.orm import Session, joinedload
-from fastapi.responses import FileResponse
 import os
 
 from app.core.config import settings
@@ -10,7 +9,7 @@ from app.core.dependencies import get_db, get_current_active_user, require_role
 from app.models.user import User, UserRole
 from app.models.manuscript import (
     Manuscript, ManuscriptAuthor, ManuscriptFile,
-    ManuscriptStatus, ManuscriptStatusHistory,
+    ManuscriptStatus, ManuscriptStatusHistory, ArticleType,
 )
 from app.schemas.manuscript import (
     ManuscriptCreate, ManuscriptUpdate, ManuscriptOut,
@@ -19,7 +18,7 @@ from app.schemas.manuscript import (
 from app.services.manuscript_service import (
     generate_manuscript_id, record_status_change, notify_user,
 )
-from app.utils.files import save_upload
+from app.utils.files import save_upload, serve_stored_file
 from app.models.payment import Payment
 from pydantic import BaseModel
 from typing import Optional
@@ -413,6 +412,7 @@ def delete_file(
 def download_file(
     manuscript_id: int,
     file_id: int,
+    as_url: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
@@ -437,19 +437,126 @@ def download_file(
     if not f:
         raise HTTPException(status_code=404, detail="File not found")
 
-    if settings.USE_S3:
-        from app.utils.storage import generate_download_url
-        from fastapi.responses import RedirectResponse
-        return RedirectResponse(generate_download_url(f.file_path, filename=f.filename))
+    return serve_stored_file(f.file_path, f.filename, f.mime_type, as_url=as_url)
 
-    if not os.path.exists(f.file_path):
-        raise HTTPException(status_code=404, detail="File no longer exists on disk")
 
-    return FileResponse(
-        path=f.file_path,
-        filename=f.filename,
-        media_type=f.mime_type or "application/octet-stream",
+# ── Editor-in-Chief: upload a previously published (back-issue) manuscript ──
+
+@router.post("/legacy", response_model=ManuscriptOut, status_code=201)
+async def upload_legacy_manuscript(
+    title:         str = Form(...),
+    volume_number: int = Form(..., ge=1),
+    year:          int = Form(..., ge=1900, le=2100),
+    issue_number:  int = Form(1, ge=1),
+    authors:       str = Form("[]"),   # JSON list: [{"name": ..., "affiliation": ..., "email": ...}]
+    abstract:      str = Form(""),
+    keywords:      str = Form(""),
+    article_type:  ArticleType = Form(ArticleType.RESEARCH),
+    doi:           Optional[str] = Form(None),
+    page_start:    Optional[int] = Form(None),
+    page_end:      Optional[int] = Form(None),
+    file:          UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.EDITOR_IN_CHIEF)),
+):
+    """Add an already-published manuscript from a previous volume to the archive.
+    It skips the editorial workflow and is published immediately under the
+    given volume (created on the fly if it does not exist yet)."""
+    import json
+    from app.models.article import Article, Volume, Issue
+    from app.models.manuscript import AccessType
+
+    title = title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Title is required")
+
+    try:
+        author_list = json.loads(authors or "[]")
+        if not isinstance(author_list, list):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Authors must be a JSON list")
+    author_list = [a for a in author_list if isinstance(a, dict) and (a.get("name") or "").strip()]
+    if not author_list:
+        raise HTTPException(status_code=400, detail="At least one author name is required")
+
+    doi = (doi or "").strip() or None
+    if doi and db.query(Article).filter(Article.doi == doi).first():
+        raise HTTPException(status_code=409, detail="An article with this DOI already exists")
+
+    # ── Volume / issue (find or create) ─────────────────────────────────
+    volume = db.query(Volume).filter(Volume.volume_number == volume_number).first()
+    if not volume:
+        volume = Volume(volume_number=volume_number, year=year)
+        db.add(volume)
+        db.flush()
+    issue = db.query(Issue).filter(
+        Issue.volume_id == volume.id, Issue.issue_number == issue_number,
+    ).first()
+    if not issue:
+        issue = Issue(volume_id=volume.id, issue_number=issue_number)
+        db.add(issue)
+        db.flush()
+    if not issue.is_published:
+        issue.is_published = True
+        issue.published_at = issue.published_at or datetime(year, 1, 1, tzinfo=timezone.utc)
+
+    # ── Manuscript record ────────────────────────────────────────────────
+    now = datetime.now(timezone.utc)
+    ms = Manuscript(
+        manuscript_id=generate_manuscript_id(db),
+        title=title,
+        article_type=article_type,
+        abstract=abstract.strip(),
+        keywords=keywords.strip(),
+        submitter_id=current_user.id,
+        status=ManuscriptStatus.PUBLISHED,
+        submitted_at=now,
+        decision_at=now,
+        policy_data={"legacy_upload": True},
     )
+    db.add(ms)
+    db.flush()
+    db.add(ManuscriptStatusHistory(
+        manuscript_id=ms.id, from_status=None, to_status=ManuscriptStatus.PUBLISHED,
+        changed_by=current_user.id,
+        note=f"Previously published manuscript uploaded to Volume {volume_number} ({year}).",
+    ))
+
+    for idx, a in enumerate(author_list):
+        db.add(ManuscriptAuthor(
+            manuscript_id=ms.id,
+            name=a["name"].strip(),
+            email=(a.get("email") or "").strip(),
+            affiliation=(a.get("affiliation") or "").strip() or None,
+            is_corresponding=idx == 0,
+            author_order=idx,
+        ))
+
+    stored_name, file_path, file_size = await save_upload(file, subfolder=str(ms.id))
+    db.add(ManuscriptFile(
+        manuscript_id=ms.id,
+        file_type="main",
+        filename=file.filename,
+        stored_name=stored_name,
+        file_path=file_path,
+        file_size=file_size,
+        mime_type=file.content_type,
+    ))
+
+    db.add(Article(
+        manuscript_id=ms.id,
+        issue_id=issue.id,
+        doi=doi,
+        page_start=page_start,
+        page_end=page_end,
+        access_type=AccessType.OPEN,
+        publication_year=year,
+        published_at=datetime(year, 1, 1, tzinfo=timezone.utc),
+    ))
+
+    db.commit()
+    return _get_manuscript_or_404(db, ms.id)
 
 
 # ── Editor endpoints ──────────────────────────────────────────────────────

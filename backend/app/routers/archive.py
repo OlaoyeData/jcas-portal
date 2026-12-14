@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.config import settings
 
 from app.core.dependencies import get_db, get_current_active_user, require_role
+from app.utils.files import serve_stored_file
 from app.models.user import User, UserRole
 from app.models.article import Volume, Issue, Article, Notification
 from app.models.manuscript import Manuscript, ManuscriptStatus, AccessType
@@ -13,6 +14,21 @@ from app.schemas.article import (
 )
 
 router = APIRouter(tags=["Archive"])
+
+# Order in which an article's files are considered "the" downloadable full text.
+_FULLTEXT_PRIORITY = ("revision", "main")
+
+
+def _fulltext_file(ms):
+    """Pick the file a reader should get for a published article: the latest
+    revised manuscript if there is one, otherwise the latest main file."""
+    if not ms or not ms.files:
+        return None
+    for ftype in _FULLTEXT_PRIORITY:
+        candidates = [f for f in ms.files if f.file_type == ftype]
+        if candidates:
+            return max(candidates, key=lambda f: (f.uploaded_at is not None, f.uploaded_at, f.id))
+    return None
 
 def _build_article_out(art, ms, iss=None, vol=None):
     from app.schemas.article import ArticleAuthorOut
@@ -43,6 +59,8 @@ def _build_article_out(art, ms, iss=None, vol=None):
         page_end=art.page_end,
         access_type=art.access_type,
         published_at=art.published_at,
+        publication_year=art.publication_year,
+        has_file=_fulltext_file(ms) is not None,
         download_count=art.download_count,
         citation_count=art.citation_count,
         view_count=art.view_count,
@@ -53,7 +71,7 @@ def _build_article_out(art, ms, iss=None, vol=None):
         authors=authors,
         volume_number=vol.volume_number if vol else None,
         issue_number=iss.issue_number   if iss else None,
-        year=vol.year                   if vol else None,
+        year=art.publication_year or (vol.year if vol else None),
     )
 
 
@@ -116,6 +134,7 @@ def list_issue_articles(
         db.query(Article)
         .options(
             joinedload(Article.manuscript).joinedload(Manuscript.co_authors),
+            joinedload(Article.manuscript).joinedload(Manuscript.files),
             joinedload(Article.issue).joinedload(Issue.volume),
         )
         .join(Manuscript, Article.manuscript_id == Manuscript.id)
@@ -136,6 +155,7 @@ def get_article(article_id: int, db: Session = Depends(get_db)):
         db.query(Article)
         .options(
             joinedload(Article.manuscript).joinedload(Manuscript.co_authors),
+            joinedload(Article.manuscript).joinedload(Manuscript.files),
             joinedload(Article.issue).joinedload(Issue.volume),
         )
         .filter(Article.id == article_id)
@@ -171,6 +191,7 @@ def search_articles(
         db.query(Article)
         .options(
             joinedload(Article.manuscript).joinedload(Manuscript.co_authors),
+            joinedload(Article.manuscript).joinedload(Manuscript.files),
             joinedload(Article.issue).joinedload(Issue.volume),
         )
         .join(Manuscript, Article.manuscript_id == Manuscript.id)
@@ -185,11 +206,17 @@ def search_articles(
             | Manuscript.keywords.ilike(like)
         )
     if year:
-        query = query.filter(Volume.year == year)
+        query = query.filter(
+            (Article.publication_year == year)
+            | ((Article.publication_year.is_(None)) & (Volume.year == year))
+        )
     if access_type:
         query = query.filter(Article.access_type == access_type)
 
-    articles = query.order_by(Article.published_at.desc()).offset(skip).limit(limit).all()
+    articles = (
+        query.order_by(Article.published_at.desc().nullslast(), Article.id.desc())
+        .offset(skip).limit(limit).all()
+    )
     return [_build_article_out(art, art.manuscript) for art in articles]
 
 @router.post("/articles/{article_id}/download")
@@ -200,6 +227,33 @@ def record_download(article_id: int, db: Session = Depends(get_db)):
     art.download_count += 1
     db.commit()
     return {"detail": "Download recorded"}
+
+
+@router.get("/articles/{article_id}/file")
+def download_article_file(
+    article_id: int,
+    as_url: bool = False,
+    db: Session = Depends(get_db),
+):
+    """Public full-text download for a published, open-access article."""
+    art = (
+        db.query(Article)
+        .options(joinedload(Article.manuscript).joinedload(Manuscript.files))
+        .filter(Article.id == article_id)
+        .first()
+    )
+    if not art or not art.manuscript or art.manuscript.status != ManuscriptStatus.PUBLISHED:
+        raise HTTPException(status_code=404, detail="Article not found")
+    if art.access_type != AccessType.OPEN:
+        raise HTTPException(status_code=403, detail="This article is not open access")
+
+    f = _fulltext_file(art.manuscript)
+    if not f:
+        raise HTTPException(status_code=404, detail="No full-text file is available for this article")
+
+    art.download_count += 1
+    db.commit()
+    return serve_stored_file(f.file_path, f.filename, f.mime_type, as_url=as_url)
 
 
 # ── Editor: publish articles ──────────────────────────────────────────────

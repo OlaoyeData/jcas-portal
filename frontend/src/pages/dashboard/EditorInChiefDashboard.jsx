@@ -4,10 +4,11 @@ import {
   TrendingUp, Clock, AlertTriangle, BarChart2,
   Filter, Search, UserPlus, BookOpen, Mail, BarChart,
   FileText, X, Calendar, Loader, Send, Users,
-  CreditCard, CheckCircle, Download, ShieldCheck, ShieldX
+  CreditCard, CheckCircle, Download, ShieldCheck, ShieldX, Upload
 } from 'lucide-react'
 import { manuscriptsApi, reviewsApi, usersApi, paymentsApi, archiveApi } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
+import LegacyUploadModal from '../../components/LegacyUploadModal'
 
 
 const statusConfig = {
@@ -103,6 +104,9 @@ export default function EditorInChiefDashboard() {
   const [screenDetailLoading, setScreenDetailLoading] = useState(false)
   const [screenDecision, setScreenDecision] = useState('')    // 'accept' | 'decline'
 
+  // Upload a previously published manuscript
+  const [legacyOpen, setLegacyOpen] = useState(false)
+
   useEffect(() => {
   Promise.all([
     manuscriptsApi.listAll().catch(() => []),
@@ -127,6 +131,11 @@ export default function EditorInChiefDashboard() {
   const refreshQueue = async () => {
     const updated = await manuscriptsApi.listAll().catch(() => queue)
     setQueue(updated || queue)
+  }
+
+  const handleLegacyUploaded = async () => {
+    await refreshQueue()
+    archiveApi.volumes().then(v => setPubVolumes(v || [])).catch(() => {})
   }
 
   const filtered = queue.filter(s => {
@@ -353,11 +362,19 @@ const handleRejectReviewer = async (userId) => {
     <div className="p-4 sm:p-6 lg:p-8 animate-fade-in">
 
       {/* Header */}
-      <div className="mb-6 sm:mb-8">
-        <h1 className="text-2xl sm:text-3xl font-bold text-navy-900">Editor-in-Chief Dashboard</h1>
-        <p className="text-gray-500 mt-1 text-sm">
-          Full editorial control — screen submissions, assign editors, invite reviewers, make decisions, and confirm payments.
-        </p>
+      <div className="mb-6 sm:mb-8 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-navy-900">Editor-in-Chief Dashboard</h1>
+          <p className="text-gray-500 mt-1 text-sm">
+            Full editorial control — screen submissions, assign editors, invite reviewers, make decisions, and confirm payments.
+          </p>
+        </div>
+        <button
+          onClick={() => setLegacyOpen(true)}
+          className="btn-primary text-sm py-2 px-4 flex items-center justify-center gap-2 flex-shrink-0"
+        >
+          <Upload size={15} /> Upload Previous Manuscript
+        </button>
       </div>
 
       {/* Stats */}
@@ -466,16 +483,11 @@ const handleRejectReviewer = async (userId) => {
                     <button
                       onClick={async () => {
                         try {
-                          const token = localStorage.getItem('access_token')
-                          const base  = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1'
-                          const res   = await fetch(
-                            `${base}/payments/manuscript/${pay.manuscript_id}/proof?payment_type=${pay.payment_type || 'publication'}`,
-                            { headers: { Authorization: `Bearer ${token}` } }
+                          await paymentsApi.viewProof(
+                            pay.manuscript_id,
+                            pay.payment_type || 'publication',
+                            pay.proof_filename || 'payment_proof',
                           )
-                          if (!res.ok) throw new Error('Failed to load receipt')
-                          const blob = await res.blob()
-                          const url  = URL.createObjectURL(blob)
-                          window.open(url, '_blank')
                         } catch (err) {
                           alert('Could not load receipt: ' + err.message)
                         }
@@ -487,42 +499,6 @@ const handleRejectReviewer = async (userId) => {
                   )}
                   <button
                     onClick={() => handleConfirmPayment(pay.manuscript_id, pay.payment_type || 'publication')}
-                    disabled={confirmingPayment === pay.manuscript_id}
-                    className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700 font-semibold disabled:opacity-50"
-                  >
-                    {confirmingPayment === pay.manuscript_id
-                      ? <Loader size={12} className="animate-spin" />
-                      : <CheckCircle size={12} />
-                    }
-                    Confirm Payment
-                  </button>
-                </div>
-                <div className="flex gap-2 flex-shrink-0">
-                  {pay.proof_file_path && (
-                    <button
-                      onClick={async () => {
-                        try {
-                          const token = localStorage.getItem('access_token')
-                          const base  = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1'
-                          const res   = await fetch(
-                            `${base}/payments/manuscript/${pay.manuscript_id}/proof`,
-                            { headers: { Authorization: `Bearer ${token}` } }
-                          )
-                          if (!res.ok) throw new Error('Failed to load receipt')
-                          const blob = await res.blob()
-                          const url  = URL.createObjectURL(blob)
-                          window.open(url, '_blank')
-                        } catch (err) {
-                          alert('Could not load receipt: ' + err.message)
-                        }
-                      }}
-                      className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 font-semibold"
-                    >
-                      <Download size={12} /> View Receipt
-                    </button>
-                  )}
-                  <button
-                    onClick={() => handleConfirmPayment(pay.manuscript_id)}
                     disabled={confirmingPayment === pay.manuscript_id}
                     className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700 font-semibold disabled:opacity-50"
                   >
@@ -1165,6 +1141,14 @@ const handleRejectReviewer = async (userId) => {
           </div>
         </div>
       )}
+
+      {/* ── Upload Previous Manuscript Modal ─────────────────────────────── */}
+      <LegacyUploadModal
+        open={legacyOpen}
+        onClose={() => setLegacyOpen(false)}
+        volumes={pubVolumes}
+        onUploaded={handleLegacyUploaded}
+      />
 
       {/* ── Publish Modal ─────────────────────────────────────────────────── */}
       {publishModal && (

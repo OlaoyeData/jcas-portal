@@ -484,6 +484,7 @@ def share_review_file_with_author(
 @router.get("/files/{file_id}/download")
 def download_review_file(
     file_id: int,
+    as_url: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
@@ -513,12 +514,8 @@ def download_review_file(
     if not (is_editor or is_uploader or is_author_with_access):
         raise HTTPException(status_code=403, detail="Access denied")
 
-    if settings.USE_S3:
-        from app.utils.storage import generate_download_url
-        from fastapi.responses import RedirectResponse
-        return RedirectResponse(generate_download_url(rf.file_path, filename=rf.filename))
-
-    return FileResponse(rf.file_path, filename=rf.filename)
+    from app.utils.files import serve_stored_file
+    return serve_stored_file(rf.file_path, rf.filename, getattr(rf, "mime_type", None), as_url=as_url)
 
 
 @router.post("/assignments/{assignment_id}/files", status_code=201)

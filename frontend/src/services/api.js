@@ -33,6 +33,56 @@ async function request(path, options = {}) {
   return res.json()
 }
 
+/**
+ * Download a file served by the API.
+ * Works for both storage modes:
+ *  - local disk: the API streams the file -> saved via a blob URL
+ *  - S3/R2:      the API returns {url} (because of ?as_url=true) -> the browser
+ *                navigates to the presigned URL, which is served as an attachment
+ * `auth` = false lets anonymous visitors download public files (published articles).
+ */
+export async function downloadFromApi(path, filename = 'download', { auth = true, openInNewTab = false } = {}) {
+  const token   = auth ? getToken() : null
+  const headers = token ? { Authorization: `Bearer ${token}` } : {}
+  const sep     = path.includes('?') ? '&' : '?'
+  const res     = await fetch(`${BASE}${path}${sep}as_url=true`, { headers })
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(typeof err.detail === 'string' ? err.detail : 'Download failed')
+  }
+
+  const contentType = res.headers.get('content-type') || ''
+  if (contentType.includes('application/json')) {
+    const data = await res.json()
+    if (data?.url) {
+      if (openInNewTab) { window.open(data.url, '_blank', 'noopener'); return }
+      const a = document.createElement('a')
+      a.href = data.url
+      a.rel  = 'noopener'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      return
+    }
+  }
+
+  const blob = await res.blob()
+  const url  = URL.createObjectURL(blob)
+  if (openInNewTab) {
+    window.open(url, '_blank', 'noopener')
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    return
+  }
+  const a    = document.createElement('a')
+  a.href     = url
+  a.download = filename || 'download'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 export const authApi = {
   login:            (email, password) => request('/auth/login',    { method: 'POST', body: JSON.stringify({ email, password }) }),
   register:         (data)            => request('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
@@ -93,21 +143,17 @@ export const manuscriptsApi = {
     if (!res.ok) throw new Error('Upload failed')
     return res.json()
   },
-  downloadFile: async (manuscriptId, fileId, filename) => {
-    const token = getToken()
-    const res = await fetch(`${BASE}/manuscripts/${manuscriptId}/files/${fileId}/download`, {
-      headers: { Authorization: `Bearer ${token}` },
+  downloadFile: (manuscriptId, fileId, filename) =>
+    downloadFromApi(`/manuscripts/${manuscriptId}/files/${fileId}/download`, filename),
+  // Editor-in-Chief: add a previously published manuscript straight into a volume.
+  uploadLegacy: (data, file) => {
+    const fd = new FormData()
+    Object.entries(data).forEach(([k, v]) => {
+      if (v === null || v === undefined || v === '') return
+      fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v))
     })
-    if (!res.ok) throw new Error('Download failed')
-    const blob = await res.blob()
-    const url  = URL.createObjectURL(blob)
-    const a    = document.createElement('a')
-    a.href     = url
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    fd.append('file', file)
+    return request('/manuscripts/legacy', { method: 'POST', body: fd, isFormData: true })
   },
 }
 
@@ -142,23 +188,9 @@ export const reviewsApi = {
     request(`/reviews/files/${fileId}/share-with-author`, { method: 'POST' }),
   overdue:       () => request('/reviews/overdue'),
   notifyOverdue: () => request('/reviews/overdue/notify', { method: 'POST' }),
-  downloadReviewFile: async (fileId, filename) => {
-    const token = getToken()
-    const res = await fetch(`${BASE}/reviews/files/${fileId}/download`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-    if (!res.ok) throw new Error('Download failed')
-    const blob = await res.blob()
-    const url  = URL.createObjectURL(blob)
-    const a    = document.createElement('a')
-    a.href     = url
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-  },
-  }
+  downloadReviewFile: (fileId, filename) =>
+    downloadFromApi(`/reviews/files/${fileId}/download`, filename),
+}
 
 export const archiveApi = {
   volumes:  () => request('/volumes'),
@@ -173,6 +205,9 @@ export const archiveApi = {
   },
   recordDownload: (id)  =>
     request(`/articles/${id}/download`, { method: 'POST' }),
+  // Public full-text download of a published article (counts the download server-side)
+  downloadArticle: (id, filename) =>
+    downloadFromApi(`/articles/${id}/file`, filename, { auth: false }),
   publish: (manuscriptId, data) =>
     request(`/manuscripts/${manuscriptId}/publish`, {
       method: 'POST', body: JSON.stringify(data)
@@ -239,6 +274,8 @@ export const paymentsApi = {
   my: () => request('/payments/my'),
   downloadProofUrl: (manuscriptId, paymentType = 'publication') =>
     `/payments/manuscript/${manuscriptId}/proof?payment_type=${paymentType}`,
+  viewProof: (manuscriptId, paymentType = 'publication', filename = 'payment_proof') =>
+    downloadFromApi(`/payments/manuscript/${manuscriptId}/proof?payment_type=${paymentType}`, filename, { openInNewTab: true }),
 }
 
 export const adminApi = {

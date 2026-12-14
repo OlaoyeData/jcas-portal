@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
-import { FileText, BookOpen, ArrowRight, Info, CheckCircle } from 'lucide-react'
+import { FileText, BookOpen, ArrowRight, Info, Download, Loader } from 'lucide-react'
 import { archiveApi } from '../services/api'
 import { useAnnouncements } from '../contexts/AnnouncementContext'
 
@@ -11,16 +11,33 @@ const stats = [
   { label: 'Current Issue',      value: 'Vol 1' },
 ]
 
+const LATEST_LIMIT = 6
+
 export default function HomePage() {
   const [latestArticles, setLatestArticles] = useState([])
   const [displayStats, setDisplayStats] = useState(stats)
+  const [downloadingId, setDownloadingId] = useState(null)
   const { announcements } = useAnnouncements()
 
+  // Every manuscript the Editor-in-Chief publishes (or uploads from a past
+  // volume) becomes an Article, so it shows up here automatically.
   useEffect(() => {
-    archiveApi.search({ limit: 3 })
-      .then(data => setLatestArticles((data || []).slice(0, 3)))
+    archiveApi.search({ limit: LATEST_LIMIT })
+      .then(data => setLatestArticles(data || []))
       .catch(() => {})
   }, [])
+
+  const handleDownload = async (article) => {
+    setDownloadingId(article.id)
+    try {
+      const name = (article.title || 'article').replace(/[^\w\s-]/g, '').trim().slice(0, 80) || 'article'
+      await archiveApi.downloadArticle(article.id, name)
+    } catch (err) {
+      alert(err.message || 'Download failed.')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
     useEffect(() => {
     // Keep the placeholder metrics until the journal has a real publication
@@ -279,8 +296,8 @@ export default function HomePage() {
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
         <div className="flex items-center justify-between mb-8">
           <div>
-            <h2 className="text-2xl font-bold text-navy-900">Latest Published Articles</h2>
-            <p className="text-sm text-gray-500 mt-1">Recently published open-access research</p>
+            <h2 className="text-2xl font-bold text-navy-900">Published Manuscripts</h2>
+            <p className="text-sm text-gray-500 mt-1">Recently published open-access research — free to read and download</p>
           </div>
           <Link to="/archive" className="btn-outline flex items-center gap-1.5 text-sm">
             View All Issues <ArrowRight size={14} />
@@ -290,7 +307,7 @@ export default function HomePage() {
         <div className="space-y-4">
           {latestArticles.length === 0 ? (
             <div className="card p-10 text-center text-gray-400 text-sm">
-              No articles published yet.
+              No manuscripts published yet.
             </div>
           ) : latestArticles.map(article => (
             <div key={article.id} className="card p-6 hover:shadow-md transition-shadow">
@@ -313,9 +330,23 @@ export default function HomePage() {
               <p className="text-sm text-gray-600 leading-relaxed line-clamp-2 mb-4">
                 {article.abstract || ''}
               </p>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                {article.volume_number && (
+                  <span className="text-xs text-gray-500 font-medium">
+                    Vol. {article.volume_number}{article.issue_number ? `, Issue ${article.issue_number}` : ''}
+                    {article.year ? ` (${article.year})` : ''}
+                  </span>
+                )}
                 {article.doi && <span className="text-xs text-gray-400">DOI: {article.doi}</span>}
-                <div className="ml-auto">
+                <div className="ml-auto flex gap-2">
+                  {article.has_file && (
+                    <button onClick={() => handleDownload(article)} disabled={downloadingId === article.id}
+                      className="btn-outline text-xs py-1.5 px-3 flex items-center gap-1 disabled:opacity-60">
+                      {downloadingId === article.id
+                        ? <Loader size={12} className="animate-spin" />
+                        : <Download size={12} />} Download
+                    </button>
+                  )}
                   <Link to={`/article/${article.id}`}
                     className="btn-outline text-xs py-1.5 px-3 flex items-center gap-1">
                     <FileText size={12} /> View Article

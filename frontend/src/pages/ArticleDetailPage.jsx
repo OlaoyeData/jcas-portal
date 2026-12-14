@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { Download, ChevronLeft, Copy, Check, ExternalLink, Loader, AlertCircle } from 'lucide-react'
-import { archiveApi, manuscriptsApi } from '../services/api'
-import { useAuth } from '../contexts/AuthContext'
+import { archiveApi } from '../services/api'
 
 function generateBibtex(a) {
   const authors     = a.authors || []
@@ -41,7 +40,6 @@ ER  -`
 
 export default function ArticleDetailPage() {
   const { id }         = useParams()
-  const { user }       = useAuth()
   const [article,      setArticle]      = useState(null)
   const [related,      setRelated]      = useState([])
   const [loading,      setLoading]      = useState(true)
@@ -56,10 +54,9 @@ const citationText = article ? (citationTab === 'bibtex' ? generateBibtex(articl
     archiveApi.getArticle(id)
       .then(async data => {
         setArticle(data)
-        archiveApi.recordDownload(id).catch(() => {})
         // Load related from same issue
-        if (data.issue?.volume?.volume_number && data.issue?.issue_number) {
-          archiveApi.articles(data.issue.volume.volume_number, data.issue.issue_number)
+        if (data.volume_number && data.issue_number) {
+          archiveApi.articles(data.volume_number, data.issue_number)
             .then(all => setRelated((all || []).filter(a => a.id !== data.id).slice(0, 3)))
             .catch(() => {})
         }
@@ -69,17 +66,14 @@ const citationText = article ? (citationTab === 'bibtex' ? generateBibtex(articl
   }, [id])
 
   const handleDownload = async () => {
-    if (!user) { setDlError('Please log in to download this article.'); return }
     setDownloading(true)
     setDlError('')
     try {
-      // fetch the manuscript to get its files
-      const ms = await manuscriptsApi.get(article.manuscript_id)
-      if (!ms?.files?.length) { setDlError('No file available for download.'); return }
-      const file = ms.files[0]
-      await manuscriptsApi.downloadFile(article.manuscript_id, file.id, file.filename)
-    } catch {
-      setDlError('Download failed. Please try again.')
+      const safeTitle = (article.title || 'article').replace(/[^\w\s-]/g, '').trim().slice(0, 80) || 'article'
+      await archiveApi.downloadArticle(article.id, safeTitle)
+      setArticle(a => ({ ...a, download_count: (a.download_count || 0) + 1 }))
+    } catch (err) {
+      setDlError(err.message || 'Download failed. Please try again.')
     } finally {
       setDownloading(false)
     }
@@ -155,7 +149,9 @@ const citationText = article ? (citationTab === 'bibtex' ? generateBibtex(articl
                 <span>DOI: <a href={`https://doi.org/${article.doi}`} target="_blank" rel="noopener noreferrer"
                   className="text-blue-600 hover:underline">{article.doi}</a></span>
               )}
-              {article.published_at && (
+              {article.publication_year ? (
+                <span>Published: {article.publication_year}</span>
+              ) : article.published_at && (
                 <span>Published: {new Date(article.published_at).toLocaleDateString('en-GB', { day:'numeric', month:'long', year:'numeric' })}</span>
               )}
             </div>
@@ -182,7 +178,7 @@ const citationText = article ? (citationTab === 'bibtex' ? generateBibtex(articl
             )}
 
             <p className="text-sm text-gray-400 italic">
-              Full article text is available via PDF download.
+              The full text is free to download from the sidebar.
             </p>
           </div>
         </article>
@@ -197,14 +193,12 @@ const citationText = article ? (citationTab === 'bibtex' ? generateBibtex(articl
                 <AlertCircle size={11} /> {dlError}
               </p>
             )}
-            <button onClick={handleDownload} disabled={downloading}
+            <button onClick={handleDownload} disabled={downloading || !article.has_file}
               className="w-full btn-primary justify-center py-3 text-sm flex items-center gap-2 disabled:opacity-60">
-              {downloading ? <><Loader size={14} className="animate-spin" /> Downloading…</> : <><Download size={16} /> Download Full PDF</>}
+              {downloading ? <><Loader size={14} className="animate-spin" /> Downloading…</> : <><Download size={16} /> Download Full Text</>}
             </button>
-            {!user && (
-              <p className="text-xs text-gray-400 text-center mt-2">
-                <Link to="/login" className="text-blue-600 hover:underline">Log in</Link> to download
-              </p>
+            {!article.has_file && (
+              <p className="text-xs text-gray-400 text-center mt-2">No full-text file is available yet.</p>
             )}
           </div>
 
@@ -256,10 +250,10 @@ const citationText = article ? (citationTab === 'bibtex' ? generateBibtex(articl
                 {related.map(rel => (
                   <Link key={rel.id} to={`/article/${rel.id}`} className="block hover:bg-gray-50 rounded p-2 -mx-2 transition-colors">
                     <p className="text-sm font-medium text-navy-800 hover:text-blue-700 leading-snug">
-                      {rel.manuscript?.title || 'Untitled'}
+                      {rel.title || 'Untitled'}
                     </p>
                     <p className="text-xs text-gray-400 mt-0.5">
-                      Vol. {rel.issue?.volume?.volume_number}, Issue {rel.issue?.issue_number}
+                      Vol. {rel.volume_number}, Issue {rel.issue_number}
                     </p>
                   </Link>
                 ))}

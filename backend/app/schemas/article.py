@@ -31,6 +31,8 @@ class ArticleOut(BaseModel):
     page_end:       Optional[int]      = None
     access_type:    AccessType
     published_at:   Optional[datetime] = None
+    publication_year: Optional[int]    = None
+    has_file:       bool               = False
     download_count: int
     citation_count: int
     view_count:     int

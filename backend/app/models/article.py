@@ -57,6 +57,10 @@ class Article(Base):
     page_end        = Column(Integer, nullable=True)
     access_type = Column(SAEnum(AccessType, values_callable=lambda x: [e.value for e in x]), default=AccessType.OPEN, nullable=False)
     published_at    = Column(DateTime(timezone=True), nullable=True)
+    # Year the work was written/originally published — set for back-issue
+    # manuscripts the Editor-in-Chief uploads directly. Falls back to the
+    # volume year when empty.
+    publication_year = Column(Integer, nullable=True)
 
     # Metrics (updated periodically)
     download_count  = Column(Integer, default=0, nullable=False)

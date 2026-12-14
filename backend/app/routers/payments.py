@@ -220,6 +220,7 @@ def list_confirmed_payments(
 def download_payment_proof(
     manuscript_id: int,
     payment_type: str = Query("publication", pattern="^(assessment|publication)$"),
+    as_url: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role(UserRole.EDITOR_IN_CHIEF)),
 ):
@@ -232,20 +233,12 @@ def download_payment_proof(
     if not payment.proof_file_path:
         raise HTTPException(status_code=404, detail="No proof has been uploaded yet")
 
-    if settings.USE_S3:
-        from app.utils.storage import generate_download_url
-        from fastapi.responses import RedirectResponse
-        return RedirectResponse(generate_download_url(
-            payment.proof_file_path, filename=payment.proof_filename or "payment_proof"
-        ))
-
-    if not os.path.exists(payment.proof_file_path):
-        raise HTTPException(status_code=404, detail="Proof file no longer exists on disk")
-
-    return FileResponse(
-        path=payment.proof_file_path,
-        filename=payment.proof_filename or "payment_proof",
-        media_type=payment.proof_mime_type or "image/png",
+    from app.utils.files import serve_stored_file
+    return serve_stored_file(
+        payment.proof_file_path,
+        payment.proof_filename or "payment_proof",
+        payment.proof_mime_type or "image/png",
+        as_url=as_url,
     )
 
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronDown, ChevronUp, FileText, Globe, Lock, BookmarkIcon, Loader } from 'lucide-react'
+import { ChevronDown, ChevronUp, FileText, Globe, Lock, BookmarkIcon, Loader, Download } from 'lucide-react'
 import { archiveApi } from '../services/api'
 
 export default function ArchivePage() {
@@ -193,7 +193,20 @@ export default function ArchivePage() {
 
 function ArticleCard({ article }) {
   const [expanded, setExpanded] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const abstract = article.abstract || ''
+
+  const handleDownload = async () => {
+    setDownloading(true)
+    try {
+      const name = (article.title || 'article').replace(/[^\w\s-]/g, '').trim().slice(0, 80) || 'article'
+      await archiveApi.downloadArticle(article.id, name)
+    } catch (err) {
+      alert(err.message || 'Download failed.')
+    } finally {
+      setDownloading(false)
+    }
+  }
   const title    = article.title    || 'Untitled'
   const authors  = article.authors  || []   // ← was article.manuscript?.co_authors
   const pages    = article.page_start && article.page_end
@@ -245,6 +258,12 @@ function ArticleCard({ article }) {
         <Link to={`/article/${article.id}`} className="btn-outline text-xs py-1.5 px-3 flex items-center gap-1.5">
           <Globe size={12} /> View Article
         </Link>
+        {article.has_file && (
+          <button onClick={handleDownload} disabled={downloading}
+            className="btn-outline text-xs py-1.5 px-3 flex items-center gap-1.5 disabled:opacity-60">
+            {downloading ? <Loader size={12} className="animate-spin" /> : <Download size={12} />} Download
+          </button>
+        )}
       </div>
     </div>
   )

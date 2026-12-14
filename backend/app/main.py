@@ -20,8 +20,23 @@ from app.models.payment import Payment
 async def lifespan(app: FastAPI):
     import app.models  # noqa
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_patches()
     _seed_initial_data()
     yield
+
+
+def _ensure_schema_patches():
+    """create_all() never adds columns to tables that already exist, so
+    columns introduced after a database was first created are patched in
+    here (idempotent; mirrors the matching alembic migrations)."""
+    from sqlalchemy import text
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "ALTER TABLE articles ADD COLUMN IF NOT EXISTS publication_year INTEGER"
+            ))
+    except Exception as exc:  # never block startup on this
+        print(f"[SCHEMA] Could not apply schema patches: {exc}")
 
 
 def _seed_initial_data():

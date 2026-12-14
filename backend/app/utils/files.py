@@ -76,3 +76,38 @@ def delete_file(file_path: str) -> bool:
         p.unlink()
         return True
     return False
+
+def serve_stored_file(
+    file_path: str,
+    filename: str | None = None,
+    mime_type: str | None = None,
+    as_url: bool = False,
+):
+    """
+    Return a response that delivers a stored file to the browser.
+
+    * S3/R2 + as_url  -> JSON {"url": <presigned url>}. The frontend navigates to
+      that URL directly, which avoids cross-origin fetch/CORS problems that occur
+      when a fetch() follows a redirect to the bucket.
+    * S3/R2           -> 307 redirect to the presigned URL (plain links still work).
+    * Local disk      -> the file itself, sent as an attachment.
+    """
+    from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+
+    download_name = filename or Path(file_path).name
+
+    if settings.USE_S3:
+        from app.utils.storage import generate_download_url
+        url = generate_download_url(file_path, filename=download_name)
+        if as_url:
+            return JSONResponse({"url": url, "filename": download_name})
+        return RedirectResponse(url)
+
+    if not file_path or not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="File no longer exists on the server")
+
+    return FileResponse(
+        path=file_path,
+        filename=download_name,
+        media_type=mime_type or "application/octet-stream",
+    )
